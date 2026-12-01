@@ -17,6 +17,7 @@ import asyncio
 import difflib
 import inspect
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from livekit import rtc
 
 from .backend import (AudioOut, Interrupted, RealtimeBackend, SessionEnding, ToolCalls, ToolResult, TurnComplete,
                       Transcript)
+from .chime import Chime
 from .tools import Tool, ToolCall, _session, result_text
 
 log = logging.getLogger("agentring.voice")
@@ -40,6 +42,10 @@ MINUTES_LOW_MS = 40_000
 # The call publishes at 48 kHz whatever the model speaks: some phones (an Infinix on Android 13)
 # play a 24 kHz track as silence, while the 48 kHz echo path plays everywhere (issue #38).
 PLAY_RATE = 48_000
+# While an agent consultation is on its way, a soft melody plays instead of silence, once the
+# model has been quiet this long (so its "let me check" comes first) and nobody is talking.
+CHIME_AFTER_S = float(os.environ.get("AGENTRING_CHIME_AFTER_S", "1.2"))
+CHIME_ENABLED = os.environ.get("AGENTRING_CHIME", "1") != "0"
 
 
 class Resampler:
@@ -218,6 +224,9 @@ class CallSession:
         self._tasks: list[asyncio.Task] = []
         self._streams: list[rtc.AudioStream] = []
         self._frame = PLAY_RATE // 100 * 2  # 10 ms of PCM16
+        self.thinking = 0  # agent consultations on their way: the waiting melody plays meanwhile
+        self._chime = Chime(PLAY_RATE)
+        self._chiming = False
         self._chunk = self.backend.input_rate // 25 * 2  # 40 ms per send
 
         self.room.on("participant_connected", self._on_join)
@@ -329,13 +338,27 @@ class CallSession:
                 frame = bytes(self.output[: self._frame])
                 del self.output[: self._frame]
             else:
-                frame = silence
+                frame = self._waiting_frame() or silence
                 if self._hangup_at:
                     now = time.time()
                     said_goodbye = now - self._hangup_at > 2 and now - self.last_agent_audio_at > 1.5
                     if said_goodbye or now - self._hangup_at > 20:
                         self.finish(END_CALL)
             await self.source.capture_frame(rtc.AudioFrame(frame, PLAY_RATE, 1, self._frame // 2))
+
+    def _waiting_frame(self) -> bytes | None:
+        """The next 10 ms of the waiting melody, or None when it should be quiet."""
+        now = time.time()
+        on = (CHIME_ENABLED and self.thinking > 0 and not self._hangup_at
+              and now - self.last_agent_audio_at > CHIME_AFTER_S
+              and now - self.last_user_speech_at > CHIME_AFTER_S)
+        if not on:
+            if self._chiming:
+                self._chiming = False
+                self._chime.reset()  # each wait starts from the top of the phrase
+            return None
+        self._chiming = True
+        return self._chime.frame(self._frame)
 
     async def _notes_loop(self) -> None:
         # `trusted` is optional in a backend: one written before it existed keeps working.

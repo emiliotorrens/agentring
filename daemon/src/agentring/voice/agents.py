@@ -263,6 +263,10 @@ class Consultations:
         session = current_session()
         self._busy[agent] = task
         job = self._track(asyncio.get_running_loop().create_task(self._ask(a, task, session)))
+        if session is not None and hasattr(session, "thinking"):
+            # The waiting melody plays until the agent answers, also after this tool has returned.
+            session.thinking += 1
+            job.add_done_callback(lambda _j: setattr(session, "thinking", max(0, session.thinking - 1)))
         try:
             done, _ = await asyncio.wait({job}, timeout=self.answer_within_s)
         except asyncio.CancelledError:  # the call is ending: the answer still goes somewhere
