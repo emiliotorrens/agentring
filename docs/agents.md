@@ -205,6 +205,13 @@ it as a note and tells you. If the call has already ended, the answer is sent to
 your phone as a message. Each agent works on one task at a time; a second request
 for a busy agent is refused, so the model asks again later.
 
+While a consultation is on its way the line is not silent: once the voice AI has said
+its "let me check" and nobody is talking, a soft melody plays until the answer comes
+(also after `consult_agent` has returned "still working"). It stops as soon as the
+voice AI or you speak, and it is never mixed over a voice. `AGENTRING_CHIME=0` turns
+it off, `AGENTRING_CHIME_LEVEL` sets its volume (default `0.10`) and
+`AGENTRING_CHIME_AFTER_S` how quiet the line has to be before it starts (default `1.2`).
+
 From Python, `Consultations(agents, answer_within_s=…, prompts=ConsultPrompts(…))`
 builds the tool (`.tool()`) for a `VoiceAgent`. Any tool of your own can do the same
 "answer later" trick: `current_session()` returns the call, and
