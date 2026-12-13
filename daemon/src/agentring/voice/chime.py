@@ -1,8 +1,10 @@
-"""The soft "still working" melody played while an agent consultation is on its way.
+"""The soft "still thinking" cue played while an agent consultation is on its way.
 
-A short wandering phrase on a pentatonic scale (about 8 s before it repeats), quiet so it sits
-under the conversation. Same melody as MetaClaw's waiting cue. Generated as PCM16 mono so the
-play loop can send it instead of silence; nothing is mixed over the model's voice.
+A quiet, slightly irregular tick-tock, like a clock while someone thinks, with a short two- or
+three-note motif on a pentatonic scale popping up every few seconds, different each time. The
+loop is 24 s long and drawn from a fixed seed, so it is the same every call (and the same as
+MetaClaw's waiting cue) without repeating every couple of seconds. Generated as PCM16 mono so
+the play loop can send it instead of silence; nothing is mixed over the model's voice.
 """
 
 from __future__ import annotations
@@ -13,31 +15,67 @@ import sys
 from array import array
 from functools import lru_cache
 
-PERIOD_MS = 8000
-NOTE_MS = 520
+PERIOD_MS = 24_000
 LEVEL = float(os.environ.get("AGENTRING_CHIME_LEVEL", "0.10"))
+SEED = 11
 
-A4, C5, D5, E5, G5, A5, C6 = 440.00, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50
-NOTES = [
-    (0, E5, 1.0), (200, G5, 0.9), (400, A5, 0.8),                      # rising, like a question
-    (1700, C6, 0.7), (1900, A5, 0.8), (2100, E5, 0.9),                 # falling back
-    (3600, D5, 1.0), (3800, E5, 0.85), (4000, G5, 0.85), (4250, E5, 0.75),  # around the middle
-    (5700, A4, 0.9), (5900, C5, 0.9), (6150, D5, 0.7),                 # settling low
-]
+# A minor pentatonic over two octaves, A3..E6 (MIDI): nothing can sound wrong.
+SCALE = (57, 60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88)
+TICK, TOCK = 81, 76
+
+
+class _Lcg:
+    """Tiny fixed generator (Numerical Recipes LCG), so other ports draw the same notes."""
+
+    def __init__(self, seed: int):
+        self.s = seed & 0xFFFFFFFF
+
+    def _next(self) -> int:
+        self.s = (1664525 * self.s + 1013904223) & 0xFFFFFFFF
+        return self.s >> 8
+
+    def below(self, n: int) -> int:
+        return self._next() % n
+
+    def unit(self) -> float:
+        return self._next() / float(1 << 24)
+
+
+def _hz(midi: int) -> float:
+    return 440.0 * 2 ** ((midi - 69) / 12)
+
+
+def notes() -> list[tuple[float, int, float, float, float, float]]:
+    """(start s, MIDI note, gain, length s, decay /s, brightness) for one loop."""
+    seconds = PERIOD_MS / 1000
+    r = _Lcg(SEED)
+    out = []
+    t, n = 0.0, 0
+    while t < seconds - 0.6:  # soft tick-tock, never perfectly even
+        out.append((t, TICK if n % 2 == 0 else TOCK, 0.22, 0.08, 60.0, 0.6))
+        t += 0.42 + 0.06 * r.unit()
+        n += 1
+    t = 1.0
+    while t < seconds - 2.0:  # a little idea every few seconds
+        base = 4 + r.below(5)
+        motif = [base, base + 1 + r.below(2), base + 3 + r.below(2)][: 2 + r.below(2)]
+        for j, step in enumerate(motif):
+            out.append((t + j * 0.16, SCALE[step], 0.7, 0.8, 5.0, 0.2))
+        t += 2.2 + 1.8 * r.unit()
+    return out
 
 
 @lru_cache(maxsize=4)
 def period(rate: int) -> bytes:
-    """One loop of the melody as PCM16 little-endian mono at `rate` Hz."""
+    """One loop of the cue as PCM16 little-endian mono at `rate` Hz."""
     out = [0.0] * (rate * PERIOD_MS // 1000)
-    note = rate * NOTE_MS // 1000
-    attack = max(1, rate * 8 // 1000)
-    env = [min(i / attack, 1.0) * math.exp(-i / rate * 9.0) for i in range(note)]
-    for start_ms, f, gain in NOTES:
-        s, w = rate * start_ms // 1000, 2 * math.pi * f / rate
-        for i in range(min(note, len(out) - s)):
+    attack = max(1, rate * 6 // 1000)
+    for start, midi, gain, length, decay, bright in notes():
+        s, w = int(start * rate), 2 * math.pi * _hz(midi) / rate
+        for i in range(min(int(length * rate), len(out) - s)):
             x = w * i
-            out[s + i] += gain * env[i] * (math.sin(x) + 0.2 * math.sin(2 * x) + 0.05 * math.sin(3 * x))
+            env = min(i / attack, 1.0) * math.exp(-i / rate * decay)
+            out[s + i] += gain * env * (math.sin(x) + bright * math.sin(2 * x) + 0.04 * math.sin(3 * x))
     scale = LEVEL * 32767
     pcm = array("h", (max(-32768, min(32767, round(v * scale))) for v in out))
     if pcm.itemsize != 2:  # pragma: no cover
@@ -51,7 +89,7 @@ def _swapped(pcm: array) -> bytes:  # pragma: no cover - big-endian hosts
 
 
 class Chime:
-    """Hands out the melody frame by frame, looping, from wherever it stopped."""
+    """Hands out the cue frame by frame, looping, from wherever it stopped."""
 
     def __init__(self, rate: int):
         self.loop = period(rate)

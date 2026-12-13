@@ -30,3 +30,15 @@ def test_reset_starts_from_the_top():
     c.frame(960)
     c.reset()
     assert c.frame(960) == first
+
+
+def test_not_monotonous_motifs_differ():
+    from agentring.voice.chime import notes
+
+    motifs = {}
+    for start, midi, gain, *_ in notes():
+        if gain > 0.5:
+            motifs.setdefault(round(start), []).append(midi)
+    shapes = {tuple(m) for m in motifs.values()}
+    assert len(motifs) >= 6
+    assert len(shapes) >= 4  # the little ideas change, they do not repeat one figure
